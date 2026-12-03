@@ -324,12 +324,13 @@ app.get("/api/combined/cleanup-list", requireOwner, async (req, res) => {
   const db = loadDB();
   const all = [];
   const possibleReschedules = [], leftOut = [], recentMerges = [];
-  const errors = [];
+  const errors = [], staff = {}, reps = {};
   await Promise.all(db.locations.map(async (loc) => {
     try {
       const r = await fetch(`${loc.url}/api/cross-location/cleanup-list?secret=${encodeURIComponent(loc.secret)}`, { signal: AbortSignal.timeout(10000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const data = await r.json();
+      staff[loc.id] = data.staff || []; reps[loc.id] = data.reps || [];
       (data.jobs || []).forEach((j) => all.push({ ...j, locationId: loc.id, locationName: loc.name }));
       (data.possibleReschedules || []).forEach((j) => possibleReschedules.push({ ...j, locationId: loc.id, locationName: loc.name }));
       (data.leftOut || []).forEach((j) => leftOut.push({ ...j, locationId: loc.id, locationName: loc.name }));
@@ -338,7 +339,7 @@ app.get("/api/combined/cleanup-list", requireOwner, async (req, res) => {
       errors.push({ locationName: loc.name, error: e.message || "Unreachable" });
     }
   }));
-  res.json({ jobs: all.sort((a, b) => (a.date < b.date ? 1 : -1)), errors, possibleReschedules: possibleReschedules.sort((a, b) => (a.closedAt < b.closedAt ? 1 : -1)), leftOut: leftOut.sort((a, b) => (a.closedAt < b.closedAt ? 1 : -1)), recentMerges: recentMerges.sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : -1)) });
+  res.json({ jobs: all.sort((a, b) => (a.date < b.date ? 1 : -1)), errors, staff, reps, possibleReschedules: possibleReschedules.sort((a, b) => (a.closedAt < b.closedAt ? 1 : -1)), leftOut: leftOut.sort((a, b) => (a.closedAt < b.closedAt ? 1 : -1)), recentMerges: recentMerges.sort((a, b) => (a.mergedAt < b.mergedAt ? 1 : -1)) });
 });
 
 // Why prices are missing, per location: how many jobs with a rep have no price, whether a price was ever written, and whether that shop's live link to GHL is connected (without it a price typed into the title in GHL after the booking can never arrive).

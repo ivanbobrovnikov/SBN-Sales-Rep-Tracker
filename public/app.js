@@ -1155,49 +1155,62 @@ async function renderCleanup(content) {
     }
     renderRescheduleSections(data);
     if (data.jobs.length === 0) { body.appendChild(el("div", { class: "muted", text: "Nothing needs cleanup across any location." })); return; }
-    data.jobs.forEach((j) => {
-      // The shop fills a price in by itself whenever the title has one, so a row only reaches here for a price when the title has
-      // none, or the price was deliberately set to $0. In that second case the title's price is offered, ready to save.
-      const priceInput = el("input", { type: "number", placeholder: "Base price", value: j.basePrice || (j.missingPrice && j.titlePrice) || "", style: `max-width:110px;${j.missingPrice ? "" : "display:none"}` });
-      const serviceSelect = el("select", { style: `max-width:140px;${j.missingService ? "" : "display:none"}` }, [
-        el("option", { value: "", text: "Service..." }),
-        el("option", { value: "Window Tint", text: "Window Tint" }),
-        el("option", { value: "Ceramic Coating", text: "Ceramic Coating" }),
-        el("option", { value: "PPF", text: "PPF" }),
-      ]);
-      const notice = el("span", { class: "muted", style: "font-size:11px" });
-      const saveBtn = el("button", { class: "primary", style: "font-size:12px;padding:6px 12px", onclick: async () => {
-        const fix = {};
-        if (j.missingPrice && priceInput.value) fix.basePrice = priceInput.value;
-        if (j.missingService && serviceSelect.value) fix.baseService = serviceSelect.value;
-        if (Object.keys(fix).length === 0) { notice.textContent = "Nothing to save."; notice.style.color = "var(--red)"; return; }
-        try {
-          await api("/api/combined/cleanup-fix", { method: "POST", body: JSON.stringify({ locationId: j.locationId, saleId: j.id, ...fix }) });
-          load();
-        } catch (e) {
-          notice.textContent = e.message; notice.style.color = "var(--red)";
-        }
-      }, text: "Save" });
-      const walkInBtn = j.missingRep ? el("button", { class: "ghost", style: "font-size:12px", onclick: async () => {
-        await api("/api/combined/cleanup-fix", { method: "POST", body: JSON.stringify({ locationId: j.locationId, saleId: j.id, isWalkIn: true }) });
-        load();
-      }, text: "Mark walk-in" }) : null;
-      const onlineBtn = j.missingRep ? el("button", { class: "ghost", style: "font-size:12px", onclick: async () => {
-        await api("/api/combined/cleanup-fix", { method: "POST", body: JSON.stringify({ locationId: j.locationId, saleId: j.id, isOnlineBooking: true }) });
-        load();
-      }, text: "Mark online booking" }) : null;
-      body.appendChild(el("div", { class: "card" }, [
-        el("div", { class: "row", style: "margin-bottom:8px" }, [
-          el("div", {}, [
-            el("div", { style: "font-weight:500", text: j.car }),
-            el("div", { class: "muted", style: "font-size:12px", text: `${formatDateTime(j.date)}${j.customerName ? " · " + j.customerName : ""}` }),
-          ]),
-          el("span", { class: "pill", text: j.locationName }),
+    // One long list is split by what each job needs. A job missing two things shows in both sections, each with only that section's controls.
+    const fixCall = async (j, fix, notice) => {
+      try { await api("/api/combined/cleanup-fix", { method: "POST", body: JSON.stringify({ locationId: j.locationId, saleId: j.id, ...fix }) }); load(); }
+      catch (e) { if (notice) { notice.textContent = e.message; notice.style.color = "var(--red)"; } }
+    };
+    const head = (j, why, extra) => [
+      el("div", { class: "row", style: "margin-bottom:8px" }, [
+        el("div", {}, [
+          el("div", { style: "font-weight:500", text: j.car }),
+          el("div", { class: "muted", style: "font-size:12px", text: `${formatDateTime(j.date)}${j.customerName ? " · " + j.customerName : ""}` }),
         ]),
-        el("div", { class: "muted", style: "font-size:11.5px;margin-bottom:8px", text: [j.missingPrice ? "Missing price" : null, j.missingService ? "Missing service" : null, j.missingRep ? "Missing rep/walk-in flag" : null].filter(Boolean).join(" · ") }),
-        j.missingPrice && j.titlePrice ? el("div", { style: "font-size:11.5px;color:var(--green);margin-bottom:6px", text: `The title says $${Number(j.titlePrice).toFixed(2)}. It's filled in below, so you can just save.` }) : null,
-        el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, [priceInput, serviceSelect, saveBtn, walkInBtn, onlineBtn, notice]),
-      ]));
+        el("span", { class: "pill", text: j.locationName }),
+      ]),
+      el("div", { class: "muted", style: "font-size:11.5px;margin-bottom:8px", text: why }),
+      extra || null,
+    ];
+    const staffOf = (j) => ((data.staff || {})[j.locationId] || []);
+    const repsOf = (j) => ((data.reps || {})[j.locationId] || []);
+    const section = (title, sub, jobs, rowFn) => {
+      if (!jobs.length) return;
+      body.appendChild(el("div", { style: "margin:18px 0 8px" }, [el("div", { style: "font-weight:600;font-size:15px", text: `${title} (${jobs.length})` }), el("div", { class: "muted", style: "font-size:11.5px", text: sub })]));
+      jobs.forEach((j) => body.appendChild(rowFn(j)));
+    };
+    // ---- Price needed ----
+    section("Price needed", "Nothing in the title gave a price. Type it and save.", data.jobs.filter((j) => j.missingPrice), (j) => {
+      const priceInput = el("input", { type: "number", placeholder: "Base price", value: j.basePrice || j.titlePrice || "", style: "max-width:110px" });
+      const notice = el("span", { class: "muted", style: "font-size:11px" });
+      const save = el("button", { class: "primary", style: "font-size:12px;padding:6px 12px", onclick: () => { if (!priceInput.value) { notice.textContent = "Type a price."; notice.style.color = "var(--red)"; return; } fixCall(j, { basePrice: priceInput.value }, notice); }, text: "Save" });
+      return el("div", { class: "card" }, [...head(j, j.titlePrice ? `The title says $${Number(j.titlePrice).toFixed(2)}. It's filled in, so you can just save.` : "Missing price", null), el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, [priceInput, save, notice])]);
+    });
+    // ---- Rep / tech needed ----
+    section("Rep or tech needed", "Pick the sales rep, or mark it a walk-in (and pick who closed it), or an online booking.", data.jobs.filter((j) => j.missingRep), (j) => {
+      const notice = el("span", { class: "muted", style: "font-size:11px" });
+      const repSel = el("select", { style: "max-width:170px" }, [el("option", { value: "", text: "Sales rep..." }), ...repsOf(j).map((r) => el("option", { value: r.id, text: r.name }))]);
+      const repBtn = el("button", { class: "primary", style: "font-size:12px;padding:6px 12px", onclick: () => { if (!repSel.value) { notice.textContent = "Pick a rep."; notice.style.color = "var(--red)"; return; } fixCall(j, { salesRepId: repSel.value }, notice); }, text: "Assign rep" });
+      const wiSel = el("select", { style: "max-width:190px" }, [el("option", { value: "", text: `Walk-in closed by (${j.locationName})...` }), ...staffOf(j).map((p) => el("option", { value: p.type + ":" + p.id, text: p.name + (p.type === "manager" ? " (manager)" : "") }))]);
+      const wiBtn = el("button", { class: "ghost", style: "font-size:12px", onclick: () => { if (!wiSel.value) { notice.textContent = "Pick who closed the walk-in first."; notice.style.color = "var(--red)"; return; } const [t, id] = wiSel.value.split(":"); fixCall(j, { walkInClosedByType: t, walkInClosedById: id }, notice); }, text: "Mark walk-in" });
+      const onBtn = el("button", { class: "ghost", style: "font-size:12px", onclick: () => fixCall(j, { isOnlineBooking: true }, notice), text: "Mark online booking" });
+      return el("div", { class: "card" }, [...head(j, "No sales rep, walk-in or online-booking flag", null),
+        el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px" }, [repSel, repBtn]),
+        el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px" }, [wiSel, wiBtn]),
+        el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, [onBtn, notice])]);
+    });
+    // ---- Walk-ins with nobody picked ----
+    section("Walk-in: who closed it?", "Already marked walk-in, but no one at the shop is picked as the closer.", data.jobs.filter((j) => j.missingCloser && !j.missingRep), (j) => {
+      const notice = el("span", { class: "muted", style: "font-size:11px" });
+      const wiSel = el("select", { style: "max-width:220px" }, [el("option", { value: "", text: `Closed by (${j.locationName})...` }), ...staffOf(j).map((p) => el("option", { value: p.type + ":" + p.id, text: p.name + (p.type === "manager" ? " (manager)" : "") }))]);
+      const save = el("button", { class: "primary", style: "font-size:12px;padding:6px 12px", onclick: () => { if (!wiSel.value) { notice.textContent = "Pick a name."; notice.style.color = "var(--red)"; return; } const [t, id] = wiSel.value.split(":"); fixCall(j, { walkInClosedByType: t, walkInClosedById: id }, notice); }, text: "Save" });
+      return el("div", { class: "card" }, [...head(j, "Walk-in with no closer", null), el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, [wiSel, save, notice])]);
+    });
+    // ---- Service needed ----
+    section("Service needed", "Tint, coating or PPF.", data.jobs.filter((j) => j.missingService), (j) => {
+      const notice = el("span", { class: "muted", style: "font-size:11px" });
+      const sel = el("select", { style: "max-width:150px" }, [el("option", { value: "", text: "Service..." }), ...["Window Tint", "Ceramic Coating", "PPF"].map((v) => el("option", { value: v, text: v }))]);
+      const save = el("button", { class: "primary", style: "font-size:12px;padding:6px 12px", onclick: () => { if (!sel.value) { notice.textContent = "Pick a service."; notice.style.color = "var(--red)"; return; } fixCall(j, { baseService: sel.value }, notice); }, text: "Save" });
+      return el("div", { class: "card" }, [...head(j, "Missing service", null), el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, [sel, save, notice])]);
     });
   }
   content.appendChild(el("div", { class: "muted", style: "margin-bottom:14px", text: "Every job across every location missing a price, service, or sales rep / walk-in flag. Fixing one here applies directly to that location's own tracker, just like fixing it there. Prices are filled in by themselves from the title (like $644-$50), even for jobs already done, so a job only shows up here for a price when its title has none." }));
