@@ -1045,6 +1045,7 @@ async function renderPriceHealth(content) {
     card.appendChild(row);
   });
 }
+let cleanupTab = "Online bookings";
 async function renderCleanup(content) {
   renderGhlAlignment(content);
   renderPriceHealth(content);
@@ -1173,20 +1174,27 @@ async function renderCleanup(content) {
     ];
     const staffOf = (j) => ((data.staff || {})[j.locationId] || []);
     const repsOf = (j) => ((data.reps || {})[j.locationId] || []);
-    const section = (title, sub, jobs, rowFn) => {
-      if (!jobs.length) return;
-      body.appendChild(el("div", { style: "margin:18px 0 8px" }, [el("div", { style: "font-weight:600;font-size:15px", text: `${title} (${jobs.length})` }), el("div", { class: "muted", style: "font-size:11.5px", text: sub })]));
-      jobs.forEach((j) => body.appendChild(rowFn(j)));
-    };
+    // Each kind of fix is its own clickable tab along the top; an online booking only ever shows in the Online bookings tab, price or not.
+    const tabs = [];
+    const section = (title, sub, jobs, rowFn) => tabs.push({ title, sub, jobs, rowFn });
+    const notOnline = data.jobs.filter((j) => !j.isOnlineBooking);
+    // ---- Online bookings (all of them, with or without a price) ----
+    section("Online bookings", "Booked online, so no rep. Fill in a missing price or service here.", data.jobs.filter((j) => j.isOnlineBooking), (j) => {
+      const notice = el("span", { class: "muted", style: "font-size:11px" });
+      const priceInput = el("input", { type: "number", placeholder: "Base price", value: j.basePrice || j.titlePrice || "", style: `max-width:110px;${j.missingPrice ? "" : "display:none"}` });
+      const sel = el("select", { style: `max-width:150px;${j.missingService ? "" : "display:none"}` }, [el("option", { value: "", text: "Service..." }), ...["Window Tint", "Ceramic Coating", "PPF"].map((v) => el("option", { value: v, text: v }))]);
+      const save = el("button", { class: "primary", style: `font-size:12px;padding:6px 12px;${j.missingPrice || j.missingService ? "" : "display:none"}`, onclick: () => { const fix = {}; if (j.missingPrice && priceInput.value) fix.basePrice = priceInput.value; if (j.missingService && sel.value) fix.baseService = sel.value; if (!Object.keys(fix).length) { notice.textContent = "Nothing to save."; notice.style.color = "var(--red)"; return; } fixCall(j, fix, notice); }, text: "Save" });
+      return el("div", { class: "card" }, [...head(j, [j.missingPrice ? "Missing price" : null, j.missingService ? "Missing service" : null].filter(Boolean).join(" · ") || "Online booking", null), el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, [priceInput, sel, save, notice])]);
+    });
     // ---- Price needed ----
-    section("Price needed", "Nothing in the title gave a price. Type it and save.", data.jobs.filter((j) => j.missingPrice), (j) => {
+    section("Price needed", "Nothing in the title gave a price. Type it and save.", notOnline.filter((j) => j.missingPrice), (j) => {
       const priceInput = el("input", { type: "number", placeholder: "Base price", value: j.basePrice || j.titlePrice || "", style: "max-width:110px" });
       const notice = el("span", { class: "muted", style: "font-size:11px" });
       const save = el("button", { class: "primary", style: "font-size:12px;padding:6px 12px", onclick: () => { if (!priceInput.value) { notice.textContent = "Type a price."; notice.style.color = "var(--red)"; return; } fixCall(j, { basePrice: priceInput.value }, notice); }, text: "Save" });
       return el("div", { class: "card" }, [...head(j, j.titlePrice ? `The title says $${Number(j.titlePrice).toFixed(2)}. It's filled in, so you can just save.` : "Missing price", null), el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, [priceInput, save, notice])]);
     });
     // ---- Rep / tech needed ----
-    section("Rep or tech needed", "Pick the sales rep, or mark it a walk-in (and pick who closed it), or an online booking.", data.jobs.filter((j) => j.missingRep), (j) => {
+    section("Rep or tech needed", "Pick the sales rep, or mark it a walk-in (and pick who closed it), or an online booking.", notOnline.filter((j) => j.missingRep), (j) => {
       const notice = el("span", { class: "muted", style: "font-size:11px" });
       const repSel = el("select", { style: "max-width:170px" }, [el("option", { value: "", text: "Sales rep..." }), ...repsOf(j).map((r) => el("option", { value: r.id, text: r.name }))]);
       const repBtn = el("button", { class: "primary", style: "font-size:12px;padding:6px 12px", onclick: () => { if (!repSel.value) { notice.textContent = "Pick a rep."; notice.style.color = "var(--red)"; return; } fixCall(j, { salesRepId: repSel.value }, notice); }, text: "Assign rep" });
@@ -1199,19 +1207,27 @@ async function renderCleanup(content) {
         el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, [onBtn, notice])]);
     });
     // ---- Walk-ins with nobody picked ----
-    section("Walk-in: who closed it?", "Already marked walk-in, but no one at the shop is picked as the closer.", data.jobs.filter((j) => j.missingCloser && !j.missingRep), (j) => {
+    section("Walk-in: who closed it?", "Already marked walk-in, but no one at the shop is picked as the closer.", notOnline.filter((j) => j.missingCloser && !j.missingRep), (j) => {
       const notice = el("span", { class: "muted", style: "font-size:11px" });
       const wiSel = el("select", { style: "max-width:220px" }, [el("option", { value: "", text: `Closed by (${j.locationName})...` }), ...staffOf(j).map((p) => el("option", { value: p.type + ":" + p.id, text: p.name + (p.type === "manager" ? " (manager)" : "") }))]);
       const save = el("button", { class: "primary", style: "font-size:12px;padding:6px 12px", onclick: () => { if (!wiSel.value) { notice.textContent = "Pick a name."; notice.style.color = "var(--red)"; return; } const [t, id] = wiSel.value.split(":"); fixCall(j, { walkInClosedByType: t, walkInClosedById: id }, notice); }, text: "Save" });
       return el("div", { class: "card" }, [...head(j, "Walk-in with no closer", null), el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, [wiSel, save, notice])]);
     });
     // ---- Service needed ----
-    section("Service needed", "Tint, coating or PPF.", data.jobs.filter((j) => j.missingService), (j) => {
+    section("Service needed", "Tint, coating or PPF.", notOnline.filter((j) => j.missingService), (j) => {
       const notice = el("span", { class: "muted", style: "font-size:11px" });
       const sel = el("select", { style: "max-width:150px" }, [el("option", { value: "", text: "Service..." }), ...["Window Tint", "Ceramic Coating", "PPF"].map((v) => el("option", { value: v, text: v }))]);
       const save = el("button", { class: "primary", style: "font-size:12px;padding:6px 12px", onclick: () => { if (!sel.value) { notice.textContent = "Pick a service."; notice.style.color = "var(--red)"; return; } fixCall(j, { baseService: sel.value }, notice); }, text: "Save" });
       return el("div", { class: "card" }, [...head(j, "Missing service", null), el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, [sel, save, notice])]);
     });
+    if (!tabs.some((t) => t.title === cleanupTab)) cleanupTab = (tabs.find((t) => t.jobs.length) || tabs[0]).title;
+    const bar = el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px" });
+    tabs.forEach((t) => bar.appendChild(el("button", { class: t.title === cleanupTab ? "primary" : "ghost", style: "font-size:12.5px;padding:7px 12px", onclick: () => { cleanupTab = t.title; load(); }, text: `${t.title} (${t.jobs.length})` })));
+    body.appendChild(bar);
+    const cur = tabs.find((t) => t.title === cleanupTab);
+    body.appendChild(el("div", { class: "muted", style: "font-size:11.5px;margin-bottom:8px", text: cur.sub }));
+    if (!cur.jobs.length) body.appendChild(el("div", { class: "muted", text: "Nothing here." }));
+    cur.jobs.forEach((j) => body.appendChild(cur.rowFn(j)));
   }
   content.appendChild(el("div", { class: "muted", style: "margin-bottom:14px", text: "Every job across every location missing a price, service, or sales rep / walk-in flag. Fixing one here applies directly to that location's own tracker, just like fixing it there. Prices are filled in by themselves from the title (like $644-$50), even for jobs already done, so a job only shows up here for a price when its title has none." }));
   content.appendChild(body);
