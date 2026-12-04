@@ -1324,6 +1324,51 @@ app.post("/api/reps/add", requireOwner, async (req, res) => {
   res.json({ results, added: results.filter((x) => x.created).length, already: results.filter((x) => x.already).length, failed: results.filter((x) => !x.ok).length });
 });
 
+// ---------- Owner area: the money feed (expenses and bank deposits from every shop) ----------
+// Same passcode as Revenue. Each shop answers for itself; this only merges what they say. Nothing is stored here except which flagged entries you have marked reviewed and your alert amount.
+const moneyKey = (locId, id) => `${locId}:${id}`;
+app.get("/api/owner/money-feed", requireOwner, async (req, res) => {
+  res.set("Cache-Control", "no-store"); const un = repsUnlocked(req, res); if (!un) return; const db = loadDB();
+  const days = [7, 14, 30].includes(Number(req.query.days)) ? Number(req.query.days) : 7, threshold = Number(db.expenseAlert) > 0 ? Number(db.expenseAlert) : 100;
+  const since = new Date(Date.now() - days * 86400000).toISOString(), reviewed = db.moneyReviewed || {};
+  const got = await Promise.all(db.locations.map(async (loc) => ({ loc, r: await askShop(loc, `/api/cross-location/cash-feed?secret=${encodeURIComponent(loc.secret)}&since=${encodeURIComponent(since)}`, "GET", null, 20000) })));
+  const entries = [], problems = [];
+  got.forEach(({ loc, r }) => {
+    if (r.needsUpdate || r.error || !r.ok || !r.data || !Array.isArray(r.data.entries)) { problems.push({ location: loc.name, error: shopProblem(loc, r) || "That shop didn't answer properly." }); return; }
+    r.data.entries.forEach((e) => { const over = e.type !== "bankDeposit" && e.amount >= threshold; entries.push({ ...e, locationId: loc.id, locationName: loc.name, over, reviewed: !!reviewed[moneyKey(loc.id, e.id)], needsLook: (!!e.flagged || over) && !reviewed[moneyKey(loc.id, e.id)] }); });
+  });
+  entries.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+  const r2 = (n) => Math.round(n * 100) / 100, spend = new Map();
+  let spent = 0, deposited = 0;
+  entries.forEach((e) => {
+    const k = e.locationId + "|" + (e.by || "Unknown"); if (!spend.has(k)) spend.set(k, { name: e.by || "Unknown", location: e.locationName, card: 0, cash: 0, deposits: 0, count: 0 });
+    const x = spend.get(k); if (e.type === "cardExpense") { x.card += e.amount; spent += e.amount; x.count++; } else if (e.type === "cashOut") { x.cash += e.amount; spent += e.amount; x.count++; } else deposited += e.amount;
+    if (e.type === "bankDeposit") x.deposits += e.amount;
+  });
+  revGive(req, res, un.iat);
+  res.json({ days, threshold, entries: entries.slice(0, 400), problems, totals: { spent: r2(spent), deposited: r2(deposited), needsLook: entries.filter((e) => e.needsLook).length },
+    spend: [...spend.values()].map((x) => ({ ...x, card: r2(x.card), cash: r2(x.cash), deposits: r2(x.deposits), total: r2(x.card + x.cash) })).sort((a, b) => b.total - a.total) });
+});
+app.get("/api/owner/receipt", requireOwner, async (req, res) => {
+  const un = repsUnlocked(req, res); if (!un) return; const loc = loadDB().locations.find((l) => l.id === String(req.query.locationId || "")); if (!loc) return res.status(404).end();
+  try {
+    const r = await fetch(`${loc.url}/api/cross-location/cash-photo/${encodeURIComponent(String(req.query.file || ""))}`, { headers: { "X-Cross-Secret": loc.secret }, signal: AbortSignal.timeout(20000) });
+    if (!r.ok) return res.status(404).end();
+    res.set("Content-Type", r.headers.get("content-type") || "image/jpeg"); res.set("Cache-Control", "private, max-age=300"); res.send(Buffer.from(await r.arrayBuffer()));
+  } catch (e) { res.status(502).end(); }
+});
+app.post("/api/owner/money-reviewed", requireOwner, (req, res) => {
+  const un = repsUnlocked(req, res); if (!un) return; const db = loadDB(), b = req.body || {};
+  if (!db.locations.some((l) => l.id === String(b.locationId)) || !b.id) return res.status(400).json({ error: "Unknown entry." });
+  db.moneyReviewed = db.moneyReviewed || {}; if (b.reviewed === false) delete db.moneyReviewed[moneyKey(b.locationId, b.id)]; else db.moneyReviewed[moneyKey(b.locationId, b.id)] = new Date().toISOString();
+  saveDB(db); res.json({ ok: true });
+});
+app.post("/api/owner/expense-alert", requireOwner, (req, res) => {
+  const un = repsUnlocked(req, res); if (!un) return; const n = Number((req.body || {}).amount);
+  if (!(n >= 1 && n <= 1000000)) return res.status(400).json({ error: "Type a dollar amount, like 100." });
+  const db = loadDB(); db.expenseAlert = Math.round(n * 100) / 100; saveDB(db); res.json({ ok: true, threshold: db.expenseAlert });
+});
+
 // ---------- Is every shop lined up with GHL? One screen for all of them (Cleanup tab) ----------
 // Each shop compares its own jobs with GHL (read-only) and says what differs. A shop that isn't connected to GHL's API can't be checked, and says so.
 app.get("/api/ghl-alignment", requireOwner, async (req, res) => {

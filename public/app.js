@@ -385,12 +385,12 @@ function renderPage(content) {
 
 // Revenue for all locations together. It sits at the very bottom of Settings, closed, behind its OWN passcode (everyone shares the one login, so the login alone doesn't open it).
 // While it is locked nothing about the numbers is on the page or sent to it.
-function renderRevenueCard(content) {
-  const box = el("div", { class: "card", "data-part": "revenue-card" }), body = el("div", { "data-part": "revenue-body", style: "display:none;margin-top:12px" });
+function renderRevenueCard(content, embedded) {
+  const box = embedded ? content : el("div", { class: "card", "data-part": "revenue-card" }), body = embedded ? content : el("div", { "data-part": "revenue-body", style: "display:none;margin-top:12px" });
   let open = false;
   const lockNow = () => api("/api/revenue/lock", { method: "POST" }).catch(() => {});
   const toggle = el("button", { class: "ghost", "data-act": "revenue-toggle", style: "width:100%;text-align:left;font-size:13px;color:var(--sub)", text: "\u{1F512} Revenue (passcode)", onclick: async () => { open = !open; body.style.display = open ? "block" : "none"; if (open) { await show(); box.scrollIntoView({ block: "start" }); } else { body.innerHTML = ""; lockNow(); } } });   // opened near the bottom of a long page, it scrolls itself into view instead of hiding behind the navigation bar
-  box.appendChild(toggle); box.appendChild(body); content.appendChild(box);
+  if (!embedded) { box.appendChild(toggle); box.appendChild(body); content.appendChild(box); }
   const note = (t, c) => el("div", { "data-part": "revenue-msg", style: "font-size:13px;min-height:16px;margin-top:6px;color:" + (c || "var(--sub)"), text: t || "" });
   const field = (ph, key) => el("input", { type: "password", placeholder: ph, "data-field": key, autocomplete: "off", style: "width:100%;margin-bottom:8px" });
   async function show() {
@@ -445,15 +445,112 @@ function renderRevenueCard(content) {
     body.appendChild(el("div", { class: "row", style: "gap:8px;margin-top:12px;justify-content:flex-start" }, [el("button", { class: "ghost", "data-act": "revenue-lock", text: "Lock now", onclick: async () => { await lockNow(); await show(); } }), el("button", { class: "ghost", "data-act": "revenue-change-open", text: "Change passcode", onclick: () => { changeBox.style.display = changeBox.style.display === "none" ? "block" : "none"; } })]));
     body.appendChild(changeBox); await load();
   }
+  if (embedded) show();
+}
+
+// ---------- Owner access: the last thing on Settings. One passcode, then everything only the owner sees: the money feed from every shop, spend by manager, revenue, and adding reps. ----------
+let ownerTab = "feed";
+function renderOwnerArea(content) {
+  const box = el("div", { class: "card", "data-part": "owner-area" }), body = el("div", { "data-part": "owner-body", style: "display:none;margin-top:12px" });
+  let open = false;
+  const lockNow = () => api("/api/revenue/lock", { method: "POST" }).catch(() => {});
+  const toggle = el("button", { class: "primary", "data-act": "owner-toggle", style: "width:100%;min-height:54px;font-size:16px;text-align:left;display:flex;justify-content:space-between;align-items:center", onclick: async () => { open = !open; body.style.display = open ? "block" : "none"; if (open) { await show(); box.scrollIntoView({ block: "start" }); } else { body.innerHTML = ""; lockNow(); } } }, [el("span", { text: "\u{1F512} Owner access" }), el("span", { text: "›" })]);
+  box.appendChild(toggle); box.appendChild(body); content.appendChild(box);
+  const note = (t, c) => el("div", { "data-part": "owner-msg", style: "font-size:13px;min-height:16px;margin-top:6px;color:" + (c || "var(--sub)"), text: t || "" });
+  const field = (ph, key) => el("input", { type: "password", placeholder: ph, "data-field": key, autocomplete: "off", style: "width:100%;margin-bottom:8px" });
+  async function show() {
+    body.innerHTML = ""; let st; try { st = await api("/api/revenue/status"); } catch (e) { body.appendChild(note(e.message, "var(--red)")); return; }
+    if (!st.set) return setupForm(); if (!st.unlocked) return lockedForm(st); return panel();
+  }
+  function setupForm() {
+    const p1 = field("Choose a passcode (6 or more characters)", "owner-new"), p2 = field("Type it again", "owner-new2"), m = note("");
+    const go = async () => { if (p1.value !== p2.value) { m.textContent = "The two don't match."; m.style.color = "var(--red)"; return; } try { await api("/api/revenue/setup", { method: "POST", body: JSON.stringify({ passcode: p1.value }) }); await show(); } catch (e) { m.textContent = e.message; m.style.color = "var(--red)"; } };
+    body.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:8px", text: "Everything only you should see lives here: revenue, the money from every shop, adding reps. Choose a passcode only you know. Anyone with this login can otherwise get in." }));
+    body.appendChild(p1); body.appendChild(p2); body.appendChild(el("button", { class: "primary", "data-act": "owner-setup", text: "Set passcode", onclick: go })); body.appendChild(m);
+  }
+  function lockedForm(st) {
+    const p = field("Owner passcode", "owner-pass"), m = note(st.waitMinutes > 0 ? `Too many wrong tries. Try again in ${st.waitMinutes} minute${st.waitMinutes === 1 ? "" : "s"}.` : "", "var(--red)");
+    const go = async () => { m.textContent = ""; try { await api("/api/revenue/unlock", { method: "POST", body: JSON.stringify({ passcode: p.value }) }); await show(); } catch (e) { p.value = ""; m.textContent = e.message; m.style.color = "var(--red)"; } };
+    p.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+    body.appendChild(el("div", { style: "font-size:14px;font-weight:600;margin-bottom:8px", text: "Enter owner passcode" }));
+    body.appendChild(p); body.appendChild(el("button", { class: "primary", "data-act": "owner-unlock", text: "Open", onclick: go })); body.appendChild(m);
+    body.appendChild(el("div", { class: "muted", style: "font-size:12px;margin-top:8px", text: "Reps and managers never see this. The passcode is checked by the server, not just hidden on screen." }));
+  }
+  function panel() {
+    body.innerHTML = "";
+    const tabsBar = el("div", { "data-part": "owner-tabs", style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px" }), pane = el("div", { "data-part": "owner-pane" });
+    const tabs = [["feed", "Money feed"], ["spend", "Spend by manager"], ["revenue", "Revenue"], ["reps", "Sales reps"]];
+    let alertBadge = null;
+    const draw = () => {
+      tabsBar.innerHTML = "";
+      tabs.forEach(([k, t]) => { const b = el("button", { class: ownerTab === k ? "primary" : "ghost", "data-act": "owner-tab-" + k, style: "font-size:13px;padding:8px 12px", onclick: () => { ownerTab = k; draw(); } }, [el("span", { text: t })]); if (k === "feed" && alertBadge) b.appendChild(el("span", { style: "background:var(--red);color:#1a0505;border-radius:10px;padding:1px 7px;font-size:12px;margin-left:6px;font-weight:700", text: String(alertBadge) })); tabsBar.appendChild(b); });
+      pane.innerHTML = "";
+      if (ownerTab === "feed" || ownerTab === "spend") moneyPane(pane, ownerTab, (n) => { if (alertBadge !== n) { alertBadge = n; const fb = tabsBar.querySelector("[data-act=owner-tab-feed]"); if (fb) { const old = fb.querySelector("span + span"); if (old) old.remove(); if (n) fb.appendChild(el("span", { style: "background:var(--red);color:#1a0505;border-radius:10px;padding:1px 7px;font-size:12px;margin-left:6px;font-weight:700", text: String(n) })); } } }, show);
+      else if (ownerTab === "revenue") renderRevenueCard(pane, true);
+      else renderRepsCard(pane, true);
+    };
+    body.appendChild(tabsBar); body.appendChild(pane);
+    body.appendChild(el("div", { style: "margin-top:14px" }, [el("button", { class: "ghost", "data-act": "owner-lock", text: "Lock now", onclick: async () => { await lockNow(); await show(); } })]));
+    draw();
+  }
+}
+// The money feed and spend-by-manager panes share one request.
+async function moneyPane(pane, which, setBadge, relock) {
+  const days = Number(localStorage.getItem("ownerDays")) || 7;
+  const range = el("select", { "data-field": "owner-days", style: "margin-bottom:10px" }, [[7, "Last 7 days"], [14, "Last 14 days"], [30, "Last 30 days"]].map(([v, t]) => el("option", { value: v, text: t })));
+  range.value = String(days); range.addEventListener("change", () => { localStorage.setItem("ownerDays", range.value); pane.innerHTML = ""; moneyPane(pane, which, setBadge, relock); });
+  const out = el("div"); pane.appendChild(range); pane.appendChild(out); out.appendChild(el("div", { class: "muted", style: "font-size:13px", text: "Loading every shop..." }));
+  let d; try { d = await api(`/api/owner/money-feed?days=${days}`); } catch (e) { if (/Locked|passcode/i.test(e.message)) return relock(); out.innerHTML = ""; out.appendChild(el("div", { style: "color:var(--red);font-size:13px", text: e.message })); return; }
+  out.innerHTML = ""; setBadge(d.totals.needsLook);
+  const sum = el("div", { style: "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px" }, [
+    [`Spent (${d.days} days)`, money(d.totals.spent), "var(--red)"], [`Deposited`, money(d.totals.deposited), "var(--cyan)"], ["Needs a look", String(d.totals.needsLook), d.totals.needsLook ? "var(--red)" : "var(--green)"],
+  ].map(([t, v, c]) => el("div", { style: "border:1px solid var(--border);border-radius:12px;padding:10px" }, [el("div", { class: "muted", style: "font-size:11.5px", text: t }), el("div", { style: `font-size:20px;font-weight:700;color:${c}`, text: v })])));
+  out.appendChild(sum);
+  d.problems.forEach((p) => out.appendChild(el("div", { style: "font-size:12.5px;color:var(--warn);margin-bottom:6px", text: `${p.location}: ${p.error}` })));
+  if (which === "spend") {
+    out.appendChild(el("div", { class: "muted", style: "font-size:12px;letter-spacing:0.04em;margin-bottom:6px", text: "SPEND BY MANAGER, CARD AND CASH, EVERY SHOP" }));
+    if (!d.spend.length) out.appendChild(el("div", { class: "muted", style: "font-size:13px", text: "Nothing logged in this time." }));
+    d.spend.forEach((x) => out.appendChild(el("div", { "data-part": "owner-spend-row", style: "display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--border)" }, [
+      el("div", {}, [el("div", { style: "font-weight:600", text: x.name }), el("div", { class: "muted", style: "font-size:12px", text: `${x.location} · ${x.count} expense${x.count === 1 ? "" : "s"}${x.deposits ? ` · deposited ${money(x.deposits)}` : ""}` })]),
+      el("div", { style: "text-align:right" }, [el("div", { style: "font-weight:700;font-size:16px", text: money(x.total) }), el("div", { class: "muted", style: "font-size:12px", text: `card ${money(x.card)} · cash ${money(x.cash)}` })]),
+    ])));
+    return;
+  }
+  const alertRow = el("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px" });
+  const amt = el("input", { type: "number", min: "1", value: String(d.threshold), "data-field": "owner-alert", style: "width:100px" }), am = el("span", { class: "muted", style: "font-size:12px" });
+  alertRow.appendChild(el("span", { class: "muted", style: "font-size:13px", text: "Flag any expense of" })); alertRow.appendChild(amt); alertRow.appendChild(el("span", { class: "muted", style: "font-size:13px", text: "or more" }));
+  alertRow.appendChild(el("button", { class: "ghost", style: "font-size:12.5px", text: "Save", onclick: async () => { try { await api("/api/owner/expense-alert", { method: "POST", body: JSON.stringify({ amount: amt.value }) }); am.textContent = "Saved."; pane.innerHTML = ""; moneyPane(pane, which, setBadge, relock); } catch (e) { am.textContent = e.message; am.style.color = "var(--red)"; } } })); alertRow.appendChild(am);
+  out.appendChild(alertRow);
+  out.appendChild(el("div", { class: "muted", style: "font-size:12px;letter-spacing:0.04em;margin-bottom:6px", text: "EXPENSES AND DEPOSITS, NEWEST FIRST" }));
+  if (!d.entries.length) out.appendChild(el("div", { class: "muted", style: "font-size:13px", text: "Nothing logged in this time." }));
+  d.entries.forEach((e) => {
+    const isDep = e.type === "bankDeposit", look = e.needsLook, when = new Date(e.timestamp).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "America/New_York" });
+    const title = isDep ? "Bank deposit" : `${e.store || e.category}${e.store ? " · " + e.category : ""}`;
+    const tag = e.ocrStatus === "unreadable" ? "photo not readable, amount not checked" : e.ocrStatus === "old" ? "logged before amounts were checked" : "";
+    const row = el("div", { "data-part": "owner-feed-row", style: `padding:10px;margin:0 -10px;border-top:1px solid ${look ? "var(--red)" : "var(--border)"};${look ? "background:rgba(255,138,122,0.10);border-radius:8px;" : ""}${e.reviewed ? "opacity:0.6;" : ""}` }, [
+      el("div", { style: "display:flex;justify-content:space-between;gap:10px" }, [
+        el("div", { style: "min-width:0" }, [el("div", { style: "font-weight:600;overflow-wrap:anywhere", text: title }), el("div", { class: "muted", style: "font-size:12px;overflow-wrap:anywhere", text: `${e.by || "Unknown"} · ${e.locationName} · ${when}${isDep ? "" : " · " + (e.type === "cardExpense" ? "card" : "cash")}${e.note ? " · " + e.note : ""}` })]),
+        el("div", { style: `font-weight:700;font-size:16px;white-space:nowrap;color:${isDep ? "var(--cyan)" : "inherit"}`, text: money(e.amount) }),
+      ]),
+      e.flagged ? el("div", { style: "font-size:12.5px;color:var(--red);font-weight:600;margin-top:4px", text: "Flag: " + e.flagReason }) : null,
+      e.over && !e.flagged ? el("div", { style: "font-size:12.5px;color:var(--warn);font-weight:600;margin-top:4px", text: `Over your ${money(d.threshold)} alert amount` }) : null,
+      tag ? el("div", { class: "muted", style: "font-size:12px;margin-top:3px", text: tag }) : null,
+      el("div", { style: "display:flex;gap:8px;margin-top:6px;flex-wrap:wrap" }, [
+        e.receiptFile ? el("a", { href: `/api/owner/receipt?locationId=${encodeURIComponent(e.locationId)}&file=${encodeURIComponent(e.receiptFile)}`, target: "_blank", rel: "noopener", class: "ghost", style: "font-size:12.5px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;text-decoration:none;color:var(--acc)", text: isDep ? "View slip" : "View receipt" }) : null,
+        (e.flagged || e.over) ? el("button", { class: "ghost", "data-act": "owner-reviewed", style: "font-size:12.5px;padding:6px 10px", text: e.reviewed ? "Mark not reviewed" : "Mark reviewed", onclick: async () => { try { await api("/api/owner/money-reviewed", { method: "POST", body: JSON.stringify({ locationId: e.locationId, id: e.id, reviewed: !e.reviewed }) }); pane.innerHTML = ""; moneyPane(pane, which, setBadge, relock); } catch (x) { if (/Locked|passcode/i.test(x.message)) relock(); } } }) : null,
+      ]),
+    ]);
+    out.appendChild(row);
+  });
 }
 
 // Add a sales rep ONCE and it is added to every shop. It sits under Revenue, behind the same passcode: everyone shares the one login here, and a rep's commission rates are pay.
-function renderRepsCard(content) {
-  const box = el("div", { class: "card", "data-part": "reps-card" }), body = el("div", { "data-part": "reps-body", style: "display:none;margin-top:12px" });
+function renderRepsCard(content, embedded) {
+  const box = embedded ? content : el("div", { class: "card", "data-part": "reps-card" }), body = embedded ? content : el("div", { "data-part": "reps-body", style: "display:none;margin-top:12px" });
   let open = false;
   const lockNow = () => api("/api/revenue/lock", { method: "POST" }).catch(() => {});
   const toggle = el("button", { class: "ghost", "data-act": "reps-toggle", style: "width:100%;text-align:left;font-size:13px;color:var(--sub)", text: "\u{1F512} Add a sales rep to every shop (passcode)", onclick: async () => { open = !open; body.style.display = open ? "block" : "none"; if (open) { await show(); box.scrollIntoView({ block: "start" }); } else { body.innerHTML = ""; lockNow(); } } });   // opened near the bottom of a long page, it scrolls itself into view instead of hiding behind the navigation bar
-  box.appendChild(toggle); box.appendChild(body); content.appendChild(box);
+  if (!embedded) { box.appendChild(toggle); box.appendChild(body); content.appendChild(box); }
   const note = (t, c) => el("div", { "data-part": "reps-msg", style: "font-size:13px;min-height:16px;margin-top:6px;color:" + (c || "var(--sub)"), text: t || "" });
   async function show() {
     body.innerHTML = ""; let st; try { st = await api("/api/revenue/status"); } catch (e) { body.appendChild(note(e.message, "var(--red)")); return; }
@@ -516,6 +613,7 @@ function renderRepsCard(content) {
     body.appendChild(el("button", { class: "ghost", "data-act": "reps-lock", style: "margin-top:12px", text: "Lock now", onclick: async () => { await lockNow(); await show(); } }));
     paint(); await refresh();
   }
+  if (embedded) show();
 }
 
 async function renderSettings(content) {
@@ -984,8 +1082,7 @@ async function renderSettings(content) {
     pwNotice,
   ]));
   api("/api/password-status").then((s) => { if (s.resetVariableSet) pwWarn.style.display = "block"; }).catch(() => {});
-  renderRevenueCard(content);                     // closed and locked
-  renderRepsCard(content);                        // the last thing on the page, closed and locked, behind the same passcode
+  renderOwnerArea(content);                       // the last thing on the page, closed and locked: money feed, spend by manager, revenue and adding reps, all behind one passcode
 }
 
 // Is every shop lined up with GHL? One card for all of them. Each shop compares its own jobs with GHL (read-only); a shop that isn't connected to GHL's API can't be checked, and says so.
