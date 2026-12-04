@@ -1370,12 +1370,14 @@ app.post("/api/owner/expense-alert", requireOwner, (req, res) => {
 });
 
 // ---------- Push notifications to the owner's phone (free web push; the app must be on the phone's home screen) ----------
-const webpush = require("web-push");
+let webpush = null; try { webpush = require("web-push"); } catch (e) { console.error("web-push unavailable, notifications are off:", e.message); }   // a problem here must never stop the tracker itself
 function pushState() {
+  if (!webpush) return { vapid: { publicKey: "", privateKey: "" }, subs: [] };
   const db = loadDB(); if (!db.push || !db.push.vapid) { db.push = { vapid: webpush.generateVAPIDKeys(), subs: (db.push && db.push.subs) || [] }; saveDB(db); }
   return db.push;
 }
 async function sendPush(title, body, url, tag) {
+  if (!webpush) return { sent: 0, removed: 0, errors: ["Notifications are not available on this server."] };
   const st = pushState(), dead = new Set(), payload = JSON.stringify({ title, body, url: url || "/", tag });
   const opts = { vapidDetails: { subject: process.env.VAPID_SUBJECT || "mailto:owner@sbn-tracker.app", publicKey: st.vapid.publicKey, privateKey: st.vapid.privateKey }, TTL: 3600 };
   let sent = 0; const errors = [];
