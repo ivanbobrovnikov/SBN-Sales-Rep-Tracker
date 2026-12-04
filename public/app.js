@@ -449,7 +449,7 @@ function renderRevenueCard(content, embedded) {
 }
 
 // ---------- Owner access: the last thing on Settings. One passcode, then everything only the owner sees: the money feed from every shop, spend by manager, revenue, and adding reps. ----------
-let ownerTab = "feed";
+let ownerTab = "shops", ownerShop = "";   // ownerShop: "" = every shop, else one shop's id
 function renderOwnerArea(content) {
   const box = el("div", { class: "card", "data-part": "owner-area" }), body = el("div", { "data-part": "owner-body", style: "display:none;margin-top:12px" });
   let open = false;
@@ -480,13 +480,15 @@ function renderOwnerArea(content) {
     body.innerHTML = "";
     body.appendChild(pushCard());
     const tabsBar = el("div", { "data-part": "owner-tabs", style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px" }), pane = el("div", { "data-part": "owner-pane" });
-    const tabs = [["feed", "Money feed"], ["spend", "Spend by manager"], ["revenue", "Revenue"], ["reps", "Sales reps"]];
+    const tabs = [["shops", "By shop"], ["feed", "Money feed"], ["spend", "Spend by manager"], ["revenue", "Revenue"], ["reps", "Sales reps"]];
     let alertBadge = null;
+    const setB = (n) => { if (alertBadge !== n) { alertBadge = n; const fb = tabsBar.querySelector("[data-act=owner-tab-feed]"); if (fb) { const old = fb.querySelector("span + span"); if (old) old.remove(); if (n) fb.appendChild(el("span", { style: "background:var(--red);color:#1a0505;border-radius:10px;padding:1px 7px;font-size:12px;margin-left:6px;font-weight:700", text: String(n) })); } } };
     const draw = () => {
       tabsBar.innerHTML = "";
       tabs.forEach(([k, t]) => { const b = el("button", { class: ownerTab === k ? "primary" : "ghost", "data-act": "owner-tab-" + k, style: "font-size:13px;padding:8px 12px", onclick: () => { ownerTab = k; draw(); } }, [el("span", { text: t })]); if (k === "feed" && alertBadge) b.appendChild(el("span", { style: "background:var(--red);color:#1a0505;border-radius:10px;padding:1px 7px;font-size:12px;margin-left:6px;font-weight:700", text: String(alertBadge) })); tabsBar.appendChild(b); });
       pane.innerHTML = "";
-      if (ownerTab === "feed" || ownerTab === "spend") moneyPane(pane, ownerTab, (n) => { if (alertBadge !== n) { alertBadge = n; const fb = tabsBar.querySelector("[data-act=owner-tab-feed]"); if (fb) { const old = fb.querySelector("span + span"); if (old) old.remove(); if (n) fb.appendChild(el("span", { style: "background:var(--red);color:#1a0505;border-radius:10px;padding:1px 7px;font-size:12px;margin-left:6px;font-weight:700", text: String(n) })); } } }, show);
+      if (ownerTab === "shops") shopsPane(pane, setB, (id) => { ownerShop = id; ownerTab = "feed"; draw(); }, show);
+      else if (ownerTab === "feed" || ownerTab === "spend") moneyPane(pane, ownerTab, setB, show);
       else if (ownerTab === "revenue") renderRevenueCard(pane, true);
       else renderRepsCard(pane, true);
     };
@@ -522,6 +524,41 @@ function pushCard() {
 }
 
 // The money feed and spend-by-manager panes share one request.
+async function shopsPane(pane, setBadge, pick, relock) {
+  const days = Number(localStorage.getItem("ownerDays")) || 7;
+  const range = el("select", { "data-field": "owner-days", style: "margin-bottom:10px" }, [[7, "Last 7 days"], [14, "Last 14 days"], [30, "Last 30 days"]].map(([v, t]) => el("option", { value: v, text: t })));
+  range.value = String(days); range.addEventListener("change", () => { localStorage.setItem("ownerDays", range.value); pane.innerHTML = ""; shopsPane(pane, setBadge, pick, relock); });
+  const out = el("div"); pane.appendChild(range); pane.appendChild(out); out.appendChild(el("div", { class: "muted", style: "font-size:13px", text: "Loading every shop..." }));
+  const per = days === 7 ? "week" : "month";
+  let d, rv = null;
+  try { [d, rv] = await Promise.all([api(`/api/owner/money-feed?days=${days}`), api(`/api/revenue/report?period=${per}&date=${new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`).catch(() => null)]); } catch (e) { if (/Locked|passcode/i.test(e.message)) return relock(); out.innerHTML = ""; out.appendChild(el("div", { style: "color:var(--red);font-size:13px", text: e.message })); return; }
+  out.innerHTML = ""; setBadge(d.totals.needsLook);
+  const revBy = {}; if (rv && rv.locations) rv.locations.forEach((x) => { if (x.ok) revBy[x.name] = x.revenue; });
+  out.appendChild(el("div", { class: "muted", style: "font-size:12px;margin-bottom:8px", text: `Revenue is ${per === "week" ? "this week" : "this month"}. Spent and deposited are the last ${days} days.` }));
+  const grid = el("div", { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px" }); out.appendChild(grid);
+  (d.locations || []).forEach((loc) => {
+    const mine = d.entries.filter((e) => e.locationId === loc.id), look = mine.filter((e) => e.needsLook).length, prob = d.problems.find((p) => p.location === loc.name);
+    let spent = 0, dep = 0; mine.forEach((e) => { if (e.type === "bankDeposit") dep += e.amount; else spent += e.amount; });
+    const stat = (t, v, c) => el("div", {}, [el("div", { class: "muted", style: "font-size:11px", text: t }), el("div", { style: `font-size:17px;font-weight:700;color:${c || "inherit"}`, text: v })]);
+    const latest = mine.slice(0, 3).map((e) => el("div", { style: "display:flex;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--border);font-size:13px" }, [
+      el("div", { style: "min-width:0" }, [el("div", { style: "font-weight:600;overflow-wrap:anywhere", text: e.type === "bankDeposit" ? "Bank deposit" : (e.store || e.category) }), el("div", { class: "muted", style: "font-size:11.5px", text: `${e.by || "Unknown"}${e.flagged ? " \u00B7 flagged" : e.over ? " \u00B7 over your alert amount" : ""}` })]),
+      el("div", { style: `font-weight:700;color:${e.needsLook ? "var(--red)" : e.type === "bankDeposit" ? "var(--cyan)" : "inherit"}`, text: money(e.amount) })]));
+    const card = el("div", { "data-part": "shop-card", "data-shop": loc.name, style: `border:1px solid ${look ? "var(--red)" : "var(--border)"};border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px` }, [
+      el("div", { style: "display:flex;justify-content:space-between;align-items:center;gap:8px" }, [el("div", { style: "font-size:16px;font-weight:700", text: loc.name }), look ? el("span", { style: "background:var(--red);color:#1a0505;border-radius:10px;padding:1px 8px;font-size:12px;font-weight:700", text: `${look} to look at` }) : el("span", { style: "color:var(--green);font-size:12px", text: prob ? "" : "All clear" })]),
+      prob ? el("div", { style: "font-size:12.5px;color:var(--warn)", text: prob.error }) : null,
+      el("div", { style: "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px" }, [stat("Revenue", revBy[loc.name] === undefined ? "n/a" : money(revBy[loc.name])), stat("Spent", money(spent), "var(--red)"), stat("Deposited", money(dep), "var(--cyan)")]),
+      ...(latest.length ? latest : [el("div", { class: "muted", style: "font-size:13px;border-top:1px solid var(--border);padding-top:8px", text: "Nothing logged in this time." })]),
+      el("button", { class: "ghost", "data-act": "shop-open", style: "text-align:left;font-size:13px", text: `See everything for ${loc.name} \u203A`, onclick: () => pick(loc.id) }),
+    ]);
+    grid.appendChild(card);
+  });
+}
+// The shop chips that sit at the top of the Money feed and Spend tabs.
+function shopChips(d, again) {
+  const bar = el("div", { "data-part": "shop-chips", style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px" });
+  [["", "All shops"], ...(d.locations || []).map((l) => [l.id, l.name])].forEach(([id, t]) => bar.appendChild(el("button", { class: ownerShop === id ? "primary" : "ghost", "data-act": "shop-chip", style: "font-size:12.5px;padding:7px 11px", text: t, onclick: () => { ownerShop = id; again(); } })));
+  return bar;
+}
 async function moneyPane(pane, which, setBadge, relock) {
   const days = Number(localStorage.getItem("ownerDays")) || 7;
   const range = el("select", { "data-field": "owner-days", style: "margin-bottom:10px" }, [[7, "Last 7 days"], [14, "Last 14 days"], [30, "Last 30 days"]].map(([v, t]) => el("option", { value: v, text: t })));
@@ -529,6 +566,10 @@ async function moneyPane(pane, which, setBadge, relock) {
   const out = el("div"); pane.appendChild(range); pane.appendChild(out); out.appendChild(el("div", { class: "muted", style: "font-size:13px", text: "Loading every shop..." }));
   let d; try { d = await api(`/api/owner/money-feed?days=${days}`); } catch (e) { if (/Locked|passcode/i.test(e.message)) return relock(); out.innerHTML = ""; out.appendChild(el("div", { style: "color:var(--red);font-size:13px", text: e.message })); return; }
   out.innerHTML = ""; setBadge(d.totals.needsLook);
+  const again = () => { pane.innerHTML = ""; moneyPane(pane, which, setBadge, relock); };
+  if (ownerShop && !(d.locations || []).some((l) => l.id === ownerShop)) ownerShop = "";
+  if (ownerShop) { d.entries = d.entries.filter((e) => e.locationId === ownerShop); d.spend = d.spend.filter((x) => x.locationId === ownerShop); d.totals = { ...d.totals, spent: 0, deposited: 0, needsLook: d.entries.filter((e) => e.needsLook).length }; d.entries.forEach((e) => { if (e.type === "bankDeposit") d.totals.deposited += e.amount; else d.totals.spent += e.amount; }); }
+  out.appendChild(shopChips(d, again));
   const sum = el("div", { style: "display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:12px" }, [
     [`Spent (${d.days} days)`, money(d.totals.spent), "var(--red)"], [`Deposited`, money(d.totals.deposited), "var(--cyan)"], ["Needs a look", String(d.totals.needsLook), d.totals.needsLook ? "var(--red)" : "var(--green)"],
   ].map(([t, v, c]) => el("div", { style: "border:1px solid var(--border);border-radius:12px;padding:10px" }, [el("div", { class: "muted", style: "font-size:11.5px", text: t }), el("div", { style: `font-size:20px;font-weight:700;color:${c}`, text: v })])));

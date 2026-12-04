@@ -1341,12 +1341,12 @@ app.get("/api/owner/money-feed", requireOwner, async (req, res) => {
   const r2 = (n) => Math.round(n * 100) / 100, spend = new Map();
   let spent = 0, deposited = 0;
   entries.forEach((e) => {
-    const k = e.locationId + "|" + (e.by || "Unknown"); if (!spend.has(k)) spend.set(k, { name: e.by || "Unknown", location: e.locationName, card: 0, cash: 0, deposits: 0, count: 0 });
+    const k = e.locationId + "|" + (e.by || "Unknown"); if (!spend.has(k)) spend.set(k, { name: e.by || "Unknown", location: e.locationName, locationId: e.locationId, card: 0, cash: 0, deposits: 0, count: 0 });
     const x = spend.get(k); if (e.type === "cardExpense") { x.card += e.amount; spent += e.amount; x.count++; } else if (e.type === "cashOut") { x.cash += e.amount; spent += e.amount; x.count++; } else deposited += e.amount;
     if (e.type === "bankDeposit") x.deposits += e.amount;
   });
   revGive(req, res, un.iat);
-  res.json({ days, threshold, entries: entries.slice(0, 400), problems, totals: { spent: r2(spent), deposited: r2(deposited), needsLook: entries.filter((e) => e.needsLook).length },
+  res.json({ days, threshold, entries: entries.slice(0, 400), problems, locations: db.locations.map((l) => ({ id: l.id, name: l.name })), totals: { spent: r2(spent), deposited: r2(deposited), needsLook: entries.filter((e) => e.needsLook).length },
     spend: [...spend.values()].map((x) => ({ ...x, card: r2(x.card), cash: r2(x.cash), deposits: r2(x.deposits), total: r2(x.card + x.cash) })).sort((a, b) => b.total - a.total) });
 });
 app.get("/api/owner/receipt", requireOwner, async (req, res) => {
