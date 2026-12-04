@@ -478,6 +478,7 @@ function renderOwnerArea(content) {
   }
   function panel() {
     body.innerHTML = "";
+    body.appendChild(pushCard());
     const tabsBar = el("div", { "data-part": "owner-tabs", style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px" }), pane = el("div", { "data-part": "owner-pane" });
     const tabs = [["feed", "Money feed"], ["spend", "Spend by manager"], ["revenue", "Revenue"], ["reps", "Sales reps"]];
     let alertBadge = null;
@@ -494,6 +495,32 @@ function renderOwnerArea(content) {
     draw();
   }
 }
+// Turning on notifications for THIS phone. Works from the home-screen app (iPhone needs iOS 16.4+), and in Chrome on Android.
+function pushCard() {
+  const box = el("div", { "data-part": "push-card", style: "border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:14px" }), msg = el("div", { "data-part": "push-msg", style: "font-size:13px;margin-top:8px;min-height:16px;color:var(--sub)" });
+  const b64 = (k) => { const pad = "=".repeat((4 - (k.length % 4)) % 4), r = atob((k + pad).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from([...r].map((c) => c.charCodeAt(0))); };
+  const say = (t, c) => { msg.textContent = t; msg.style.color = c || "var(--sub)"; };
+  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const row = el("div", { style: "display:flex;gap:8px;flex-wrap:wrap" });
+  box.appendChild(el("div", { style: "font-weight:600;margin-bottom:2px", text: "Notifications on this phone" }));
+  box.appendChild(el("div", { class: "muted", style: "font-size:12.5px;margin-bottom:8px", text: "Alerts for flagged expenses and deposits go to the phones you turn on here." }));
+  box.appendChild(row); box.appendChild(msg);
+  if (!supported) { say("This screen can't do notifications. On iPhone, open the tracker from its Home Screen icon (if it still won't, delete the icon and add it again from Safari). On Android use Chrome.", "var(--warn)"); return box; }
+  const on = el("button", { class: "primary", "data-act": "push-on", text: "Turn on", onclick: async () => {
+    try {
+      say("Asking this phone...");
+      const perm = await Notification.requestPermission(); if (perm !== "granted") return say("Notifications are blocked for this app. Allow them in the phone's Settings, then try again.", "var(--red)");
+      const reg = await navigator.serviceWorker.register("/sw.js"); await navigator.serviceWorker.ready;
+      const k = await api("/api/push/key"); let sub = await reg.pushManager.getSubscription(); if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(k.publicKey) });
+      const r = await api("/api/push/subscribe", { method: "POST", body: JSON.stringify({ subscription: sub.toJSON(), device: navigator.userAgent.includes("iPhone") ? "iPhone" : navigator.userAgent.includes("Android") ? "Android" : "Computer" }) });
+      say(`On. ${r.devices} phone${r.devices === 1 ? "" : "s"} will get alerts. Tap "Send test".`, "var(--green)");
+    } catch (e) { say(e.message || "Couldn't turn on notifications.", "var(--red)"); }
+  } });
+  const test = el("button", { class: "ghost", "data-act": "push-test", text: "Send test", onclick: async () => { try { say("Sending..."); const r = await api("/api/push/test", { method: "POST" }); say(`Sent to ${r.sent} phone${r.sent === 1 ? "" : "s"}. It should buzz in a few seconds.`, "var(--green)"); } catch (e) { say(e.message, "var(--red)"); } } });
+  row.appendChild(on); row.appendChild(test);
+  return box;
+}
+
 // The money feed and spend-by-manager panes share one request.
 async function moneyPane(pane, which, setBadge, relock) {
   const days = Number(localStorage.getItem("ownerDays")) || 7;

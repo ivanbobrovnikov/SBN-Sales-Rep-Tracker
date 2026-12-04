@@ -1369,6 +1369,37 @@ app.post("/api/owner/expense-alert", requireOwner, (req, res) => {
   const db = loadDB(); db.expenseAlert = Math.round(n * 100) / 100; saveDB(db); res.json({ ok: true, threshold: db.expenseAlert });
 });
 
+// ---------- Push notifications to the owner's phone (free web push; the app must be on the phone's home screen) ----------
+const webpush = require("web-push");
+function pushState() {
+  const db = loadDB(); if (!db.push || !db.push.vapid) { db.push = { vapid: webpush.generateVAPIDKeys(), subs: (db.push && db.push.subs) || [] }; saveDB(db); }
+  return db.push;
+}
+async function sendPush(title, body, url, tag) {
+  const st = pushState(), dead = new Set(), payload = JSON.stringify({ title, body, url: url || "/", tag });
+  const opts = { vapidDetails: { subject: process.env.VAPID_SUBJECT || "mailto:owner@sbn-tracker.app", publicKey: st.vapid.publicKey, privateKey: st.vapid.privateKey }, TTL: 3600 };
+  let sent = 0; const errors = [];
+  await Promise.all(st.subs.map(async (sub) => { try { await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, payload, opts); sent++; } catch (e) { if (e.statusCode === 404 || e.statusCode === 410) dead.add(sub.endpoint); else errors.push(`${e.statusCode || ""} ${e.body || e.message || ""}`.trim().slice(0, 160)); } }));
+  if (dead.size) { const db = loadDB(); db.push.subs = (db.push.subs || []).filter((x) => !dead.has(x.endpoint)); saveDB(db); }
+  return { sent, removed: dead.size, errors };
+}
+app.get("/api/push/key", requireOwner, (req, res) => { const st = pushState(); res.json({ publicKey: st.vapid.publicKey, devices: st.subs.length }); });
+app.post("/api/push/subscribe", requireOwner, (req, res) => {
+  const un = repsUnlocked(req, res); if (!un) return; const sub = (req.body || {}).subscription;
+  if (!sub || typeof sub.endpoint !== "string" || !sub.endpoint.startsWith("https://") || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) return res.status(400).json({ error: "That phone didn't give a valid notification address." });
+  pushState(); const db = loadDB(); db.push.subs = (db.push.subs || []).filter((x) => x.endpoint !== sub.endpoint);
+  db.push.subs.push({ endpoint: sub.endpoint, keys: { p256dh: String(sub.keys.p256dh), auth: String(sub.keys.auth) }, addedAt: new Date().toISOString(), device: String((req.body || {}).device || "").slice(0, 60) });
+  if (db.push.subs.length > 20) db.push.subs = db.push.subs.slice(-20); saveDB(db); res.json({ ok: true, devices: db.push.subs.length });
+});
+app.post("/api/push/unsubscribe", requireOwner, (req, res) => {
+  const un = repsUnlocked(req, res); if (!un) return; const ep = String((req.body || {}).endpoint || ""); pushState(); const db = loadDB(); db.push.subs = (db.push.subs || []).filter((x) => x.endpoint !== ep); saveDB(db); res.json({ ok: true, devices: db.push.subs.length });
+});
+app.post("/api/push/test", requireOwner, async (req, res) => {
+  const un = repsUnlocked(req, res); if (!un) return; const r = await sendPush("Test from SBN Tracker", "If you can read this, owner alerts will reach this phone.", "/", "test");
+  if (!r.sent) return res.status(502).json({ error: r.errors[0] ? `The phone's notification service refused it (${r.errors[0]}).` : "No phone is turned on yet.", ...r });
+  res.json({ ok: true, ...r });
+});
+
 // ---------- Is every shop lined up with GHL? One screen for all of them (Cleanup tab) ----------
 // Each shop compares its own jobs with GHL (read-only) and says what differs. A shop that isn't connected to GHL's API can't be checked, and says so.
 app.get("/api/ghl-alignment", requireOwner, async (req, res) => {
