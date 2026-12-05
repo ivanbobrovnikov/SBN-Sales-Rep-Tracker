@@ -1349,6 +1349,31 @@ app.get("/api/owner/money-feed", requireOwner, async (req, res) => {
   res.json({ days, threshold, entries: entries.slice(0, 400), problems, locations: db.locations.map((l) => ({ id: l.id, name: l.name })), totals: { spent: r2(spent), deposited: r2(deposited), needsLook: entries.filter((e) => e.needsLook).length },
     spend: [...spend.values()].map((x) => ({ ...x, card: r2(x.card), cash: r2(x.cash), deposits: r2(x.deposits), total: r2(x.card + x.cash) })).sort((a, b) => b.total - a.total) });
 });
+// CSV of every expense, cash received and bank deposit across the shops (or one shop) for a date range, to open in Excel / Sheets.
+app.get("/api/owner/money-csv", requireOwner, async (req, res) => {
+  res.set("Cache-Control", "no-store"); const un = repsUnlocked(req, res); if (!un) return; const db = loadDB();
+  const ok = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || "")), from = ok(req.query.from) ? req.query.from : "", to = ok(req.query.to) ? req.query.to : "";
+  if (!from || !to || from > to) return res.status(400).json({ error: "Pick a start date and an end date (start first)." });
+  const locs = req.query.shop && req.query.shop !== "all" ? db.locations.filter((l) => l.id === String(req.query.shop)) : db.locations; if (!locs.length) return res.status(400).json({ error: "Unknown shop." });
+  const got = await Promise.all(locs.map(async (loc) => ({ loc, r: await askShop(loc, `/api/cross-location/cash-export?secret=${encodeURIComponent(loc.secret)}&from=${from}&to=${to}`, "GET", null, 30000) })));
+  const bad = got.filter(({ r }) => r.needsUpdate || r.error || !r.ok || !r.data || !Array.isArray(r.data.entries));
+  if (bad.length) return res.status(502).json({ error: "No file made, because " + bad.map(({ loc, r }) => `${loc.name}: ${r.needsUpdate ? "that shop hasn't been updated yet" : (shopProblem(loc, r) || "it didn't answer properly")}`).join("; ") + ". Pick one shop to download just that one, or try again in a minute." });
+  const reviewed = db.moneyReviewed || {}, ET = "America/New_York", label = { cardExpense: "Card expense", cashOut: "Cash expense", bankDeposit: "Bank deposit", cashIn: "Cash received" };
+  const cell = (v) => { let t = v == null ? "" : String(v); if (/^[=+\-@\t\r]/.test(t) && !/^-?\d+(\.\d+)?$/.test(t)) t = "'" + t; return /[",\n\r]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const rows = []; got.forEach(({ loc, r }) => r.data.entries.forEach((e) => rows.push({ loc, e })));
+  rows.sort((a, b) => Date.parse(a.e.timestamp) - Date.parse(b.e.timestamp));
+  const head = ["Date", "Time", "Shop", "Type", "Money in or out", "Amount", "Category", "Entered by", "Store / vendor", "Customer", "Car", "Note", "Counts as cash", "Receipt photo", "Flagged", "Flag reason", "Owner reviewed", "Entry id"];
+  const lines = [head.join(",")];
+  rows.forEach(({ loc, e }) => {
+    const d = new Date(e.timestamp), date = d.toLocaleDateString("en-CA", { timeZone: ET }), time = d.toLocaleTimeString("en-US", { timeZone: ET, hour: "numeric", minute: "2-digit" });
+    const type = e.type === "cashIn" && !e.fromJob ? "Cash received (manual)" : label[e.type] || e.type, dir = e.type === "cashIn" ? "In" : e.type === "bankDeposit" ? "Deposit" : "Out";
+    lines.push([date, time, loc.name, type, dir, (Math.round(e.amount * 100) / 100).toFixed(2), e.category, e.by, e.store, e.customer, e.car, e.note, e.type === "bankDeposit" ? (e.notCash ? "No" : "Yes") : "", e.hasReceipt ? "Yes" : "No", e.flagged ? "Yes" : "", e.flagReason, reviewed[moneyKey(loc.id, e.id)] ? "Yes" : "", e.id].map(cell).join(","));
+  });
+  revGive(req, res, un.iat);
+  const name = `sbn-money-${req.query.shop && req.query.shop !== "all" ? (locs[0].name || "shop").replace(/[^A-Za-z0-9]+/g, "-") : "all-shops"}-${from}-to-${to}.csv`;
+  res.set("Content-Type", "text/csv; charset=utf-8"); res.set("Content-Disposition", `attachment; filename="${name}"`); res.set("X-Row-Count", String(rows.length));
+  res.send("﻿" + lines.join("\r\n") + "\r\n");
+});
 app.get("/api/owner/receipt", requireOwner, async (req, res) => {
   const un = repsUnlocked(req, res); if (!un) return; const loc = loadDB().locations.find((l) => l.id === String(req.query.locationId || "")); if (!loc) return res.status(404).end();
   try {

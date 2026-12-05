@@ -559,6 +559,35 @@ function shopChips(d, again) {
   [["", "All shops"], ...(d.locations || []).map((l) => [l.id, l.name])].forEach(([id, t]) => bar.appendChild(el("button", { class: ownerShop === id ? "primary" : "ghost", "data-act": "shop-chip", style: "font-size:12.5px;padding:7px 11px", text: t, onclick: () => { ownerShop = id; again(); } })));
   return bar;
 }
+// Download every expense, cash received and bank deposit as a CSV (opens in Excel / Google Sheets). One shop or all of them, any date range.
+function csvCard(d) {
+  const etDay = (dt) => dt.toLocaleDateString("en-CA", { timeZone: "America/New_York" }), today = new Date(), t = etDay(today), [y, m] = t.split("-").map(Number);
+  const pad = (n) => String(n).padStart(2, "0"), monthStart = `${y}-${pad(m)}-01`, lastMonthStart = m === 1 ? `${y - 1}-12-01` : `${y}-${pad(m - 1)}-01`, lastMonthEnd = etDay(new Date(Date.parse(monthStart + "T12:00:00Z") - 86400000)), ago30 = etDay(new Date(Date.now() - 30 * 86400000));
+  const dateInput = (v, f) => el("input", { type: "date", value: v, "data-field": f, style: "min-height:44px;font-size:16px;padding:6px 10px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--border);max-width:100%" });
+  const from = dateInput(monthStart, "csv-from"), to = dateInput(t, "csv-to");
+  const shop = el("select", { "data-field": "csv-shop", style: "min-height:44px;font-size:16px;padding:6px 10px;border-radius:10px;background:var(--bg);color:var(--text);border:1px solid var(--border)" }, [el("option", { value: "all", text: "All shops" }), ...(d.locations || []).map((l) => el("option", { value: l.id, text: l.name }))]);
+  shop.value = ownerShop || "all";
+  const status = el("div", { style: "font-size:13px;min-height:18px;margin-top:8px;line-height:1.4" });
+  const preset = (label, a, b) => el("button", { class: "ghost", style: "padding:6px 10px;font-size:12.5px", text: label, onclick: () => { from.value = a; to.value = b; } });
+  const btn = el("button", { class: "primary", "data-act": "csv-download", style: "width:100%;min-height:46px;margin-top:10px", text: "Download CSV", onclick: async () => {
+    btn.disabled = true; status.style.color = "var(--sub)"; status.textContent = "Collecting every shop...";
+    try {
+      const r = await fetch(`/api/owner/money-csv?from=${from.value}&to=${to.value}&shop=${encodeURIComponent(shop.value)}`, { credentials: "same-origin" });
+      if (!r.ok) { let msg = "Couldn't make the file."; try { msg = (await r.json()).error || msg; } catch (e) {} throw new Error(msg); }
+      const blob = await r.blob(), name = (/filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "") || [])[1] || "sbn-money.csv", n = r.headers.get("X-Row-Count");
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+      status.style.color = "var(--green)"; status.textContent = `Downloaded ${n} rows: ${name}`;
+    } catch (e) { status.style.color = "var(--red)"; status.textContent = e.message; }
+    btn.disabled = false;
+  } });
+  return el("details", { class: "card", "data-part": "csv-card", style: "margin:0 0 12px;padding:12px" }, [
+    el("summary", { style: "cursor:pointer;font-weight:600;font-size:14px", text: "Download all the numbers (CSV)" }),
+    el("div", { class: "muted", style: "font-size:12px;margin:8px 0", text: "Every expense, cash received and bank deposit, with who, which shop, category, receipt and flags. Opens in Excel or Google Sheets." }),
+    el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px" }, [preset("This month", monthStart, t), preset("Last month", lastMonthStart, lastMonthEnd), preset("Last 30 days", ago30, t), preset("This year", `${y}-01-01`, t)]),
+    el("div", { style: "display:flex;gap:8px;flex-wrap:wrap;align-items:center" }, [from, el("span", { class: "muted", text: "to" }), to]),
+    el("div", { style: "margin-top:8px" }, [shop]), btn, status,
+  ]);
+}
 async function moneyPane(pane, which, setBadge, relock) {
   const days = Number(localStorage.getItem("ownerDays")) || 7;
   const range = el("select", { "data-field": "owner-days", style: "margin-bottom:10px" }, [[7, "Last 7 days"], [14, "Last 14 days"], [30, "Last 30 days"]].map(([v, t]) => el("option", { value: v, text: t })));
@@ -574,6 +603,7 @@ async function moneyPane(pane, which, setBadge, relock) {
     [`Spent (${d.days} days)`, money(d.totals.spent), "var(--red)"], [`Deposited`, money(d.totals.deposited), "var(--cyan)"], ["Needs a look", String(d.totals.needsLook), d.totals.needsLook ? "var(--red)" : "var(--green)"],
   ].map(([t, v, c]) => el("div", { style: "border:1px solid var(--border);border-radius:12px;padding:10px" }, [el("div", { class: "muted", style: "font-size:11.5px", text: t }), el("div", { style: `font-size:20px;font-weight:700;color:${c}`, text: v })])));
   out.appendChild(sum);
+  out.appendChild(csvCard(d));
   d.problems.forEach((p) => out.appendChild(el("div", { style: "font-size:12.5px;color:var(--warn);margin-bottom:6px", text: `${p.location}: ${p.error}` })));
   if (which === "spend") {
     out.appendChild(el("div", { class: "muted", style: "font-size:12px;letter-spacing:0.04em;margin-bottom:6px", text: "SPEND BY MANAGER, CARD AND CASH, EVERY SHOP" }));
