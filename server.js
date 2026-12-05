@@ -1422,4 +1422,42 @@ app.post("/api/ghl-heal", requireOwner, async (req, res) => {
   res.json(r.data);
 });
 
+// ---------- Money alerts: every minute or two, look at each shop's cash feed and push the owner's phone for anything that needs a look ----------
+// Flagged entries, an expense at or over the owner's threshold, and bank deposits. Nothing is asked of the shops beyond what the Money feed already reads, so no shop changes.
+// The first run only notes what already exists (no flood of old entries); each entry is alerted once, and one the owner already marked reviewed is skipped.
+let alertsBusy = false;
+const ALERT_EVERY_MS = Number(process.env.ALERT_EVERY_MS) || 90 * 1000;
+const dollars = (n) => "$" + (Math.round(n * 100) / 100).toFixed(2);
+async function runMoneyAlerts() {
+  if (alertsBusy) return { skipped: true }; alertsBusy = true; const out = { checked: 0, alerted: 0, noted: 0, problems: 0 };
+  try {
+    const db0 = loadDB(), first = !db0.alertedMoney, since = new Date(Date.now() - 3 * 86400000).toISOString(), threshold = Number(db0.expenseAlert) > 0 ? Number(db0.expenseAlert) : 100;
+    const got = await Promise.all(db0.locations.map(async (loc) => ({ loc, r: await askShop(loc, `/api/cross-location/cash-feed?secret=${encodeURIComponent(loc.secret)}&since=${encodeURIComponent(since)}`, "GET", null, 20000) })));
+    const fresh = [];
+    const seen = db0.alertedMoney || {}, reviewed = db0.moneyReviewed || {};
+    got.forEach(({ loc, r }) => {
+      if (r.needsUpdate || r.error || !r.ok || !r.data || !Array.isArray(r.data.entries)) { out.problems++; return; }
+      r.data.entries.forEach((e) => {
+        out.checked++; const key = moneyKey(loc.id, e.id); if (seen[key] || reviewed[key]) return;
+        const over = e.type !== "bankDeposit" && e.amount >= threshold;
+        fresh.push({ key, loc, e, wants: !!e.flagged || over || e.type === "bankDeposit" });
+      });
+    });
+    const sentKeys = [], noteKeys = [];
+    for (const f of fresh) {
+      if (first || !f.wants) { noteKeys.push(f.key); continue; }
+      const { loc, e } = f, who = e.by || "Someone", how = e.type === "cardExpense" ? "card" : "cash";
+      const title = e.type === "bankDeposit" ? `${loc.name}: bank deposit ${dollars(e.amount)}` : e.flagged ? `${loc.name}: flagged ${dollars(e.amount)}` : `${loc.name}: ${dollars(e.amount)} spent`;
+      const body = e.type === "bankDeposit" ? `${who} deposited ${dollars(e.amount)} to the bank.` : `${who}, ${how}${e.category ? ", " + e.category : ""}${e.store ? " at " + e.store : ""}.${e.flagged && e.flagReason ? " " + e.flagReason : ""}`;
+      const r = await sendPush(title, body, "/", "money-" + f.key);
+      if (r.sent > 0 || !pushState().subs.length) { sentKeys.push(f.key); if (r.sent > 0) out.alerted++; } // no phone signed up yet: nothing to retry. A real send failure is left to try again next time.
+    }
+    const db = loadDB(), al = db.alertedMoney || {}, now = new Date().toISOString();
+    [...sentKeys, ...noteKeys].forEach((k) => { al[k] = now; }); out.noted = noteKeys.length;
+    Object.keys(al).forEach((k) => { if (Date.parse(al[k]) < Date.now() - 30 * 86400000) delete al[k]; });
+    db.alertedMoney = al; saveDB(db);
+  } catch (e) { console.error("Money alerts failed:", e.message); out.error = e.message; }
+  alertsBusy = false; return out;
+}
+setTimeout(() => { runMoneyAlerts().catch(() => {}); setInterval(() => runMoneyAlerts().catch(() => {}), ALERT_EVERY_MS); }, Number(process.env.ALERT_FIRST_MS) || 60 * 1000);
 app.listen(PORT, () => console.log(`Combined rep tracker running on port ${PORT}`));
