@@ -529,12 +529,13 @@ async function shopsPane(pane, setBadge, pick, relock) {
   const range = el("select", { "data-field": "owner-days", style: "margin-bottom:10px" }, [[7, "Last 7 days"], [14, "Last 14 days"], [30, "Last 30 days"]].map(([v, t]) => el("option", { value: v, text: t })));
   range.value = String(days); range.addEventListener("change", () => { localStorage.setItem("ownerDays", range.value); pane.innerHTML = ""; shopsPane(pane, setBadge, pick, relock); });
   const out = el("div"); pane.appendChild(range); pane.appendChild(out); out.appendChild(el("div", { class: "muted", style: "font-size:13px", text: "Loading every shop..." }));
-  const per = days === 7 ? "week" : "month";
+  // Revenue, Spent and Deposited all cover the same stretch: from this day N days ago through today (Eastern days).
+  const eDay = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" }), fromDay = eDay(Date.now() - days * 86400000), toDay = eDay(Date.now());
   let d, rv = null;
-  try { [d, rv] = await Promise.all([api(`/api/owner/money-feed?days=${days}`), api(`/api/revenue/report?period=${per}&date=${new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`).catch(() => null)]); } catch (e) { if (/Locked|passcode/i.test(e.message)) return relock(); out.innerHTML = ""; out.appendChild(el("div", { style: "color:var(--red);font-size:13px", text: e.message })); return; }
+  try { [d, rv] = await Promise.all([api(`/api/owner/money-feed?days=${days}`), api(`/api/revenue/report?period=custom&startDate=${fromDay}&endDate=${toDay}`).catch(() => null)]); } catch (e) { if (/Locked|passcode/i.test(e.message)) return relock(); out.innerHTML = ""; out.appendChild(el("div", { style: "color:var(--red);font-size:13px", text: e.message })); return; }
   out.innerHTML = ""; setBadge(d.totals.needsLook);
   const revBy = {}; if (rv && rv.locations) rv.locations.forEach((x) => { if (x.ok) revBy[x.name] = x.revenue; });
-  out.appendChild(el("div", { class: "muted", style: "font-size:12px;margin-bottom:8px", text: `Revenue is ${per === "week" ? "this week" : "this month"}. Spent and deposited are the last ${days} days.` }));
+  out.appendChild(el("div", { class: "muted", style: "font-size:12px;margin-bottom:8px", text: `Revenue, spent and deposited are all the last ${days} days (${fromDay} to ${toDay}). Revenue counts jobs dated in that stretch that are marked paid.` }));
   const grid = el("div", { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px" }); out.appendChild(grid);
   (d.locations || []).forEach((loc) => {
     const mine = d.entries.filter((e) => e.locationId === loc.id), look = mine.filter((e) => e.needsLook).length, prob = d.problems.find((p) => p.location === loc.name);
