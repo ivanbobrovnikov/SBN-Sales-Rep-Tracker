@@ -635,12 +635,38 @@ async function moneyPane(pane, which, setBadge, relock) {
       e.over && !e.flagged ? el("div", { style: "font-size:12.5px;color:var(--warn);font-weight:600;margin-top:4px", text: `Over your ${money(d.threshold)} alert amount` }) : null,
       tag ? el("div", { class: "muted", style: "font-size:12px;margin-top:3px", text: tag }) : null,
       el("div", { style: "display:flex;gap:8px;margin-top:6px;flex-wrap:wrap" }, [
-        e.receiptFile ? el("a", { href: `/api/owner/receipt?locationId=${encodeURIComponent(e.locationId)}&file=${encodeURIComponent(e.receiptFile)}`, target: "_blank", rel: "noopener", class: "ghost", style: "font-size:12.5px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;text-decoration:none;color:var(--acc)", text: isDep ? "View slip" : "View receipt" }) : null,
+        e.receiptFile ? el("button", { type: "button", "data-act": "view-receipt", class: "ghost", style: "font-size:12.5px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;color:var(--acc)", text: isDep ? "View slip" : "View receipt", onclick: () => showReceiptViewer(`/api/owner/receipt?locationId=${encodeURIComponent(e.locationId)}&file=${encodeURIComponent(e.receiptFile)}`, `${title} \u00B7 ${money(e.amount)}`) }) : null,
         (e.flagged || e.over) ? el("button", { class: "ghost", "data-act": "owner-reviewed", style: "font-size:12.5px;padding:6px 10px", text: e.reviewed ? "Mark not reviewed" : "Mark reviewed", onclick: async () => { try { await api("/api/owner/money-reviewed", { method: "POST", body: JSON.stringify({ locationId: e.locationId, id: e.id, reviewed: !e.reviewed }) }); pane.innerHTML = ""; moneyPane(pane, which, setBadge, relock); } catch (x) { if (/Locked|passcode/i.test(x.message)) relock(); } } }) : null,
       ]),
     ]);
     out.appendChild(row);
   });
+}
+
+// A receipt or bank slip opens INSIDE the app with a Back button. It used to open as a bare browser page, which in the installed app had no way back.
+// The phone's own back gesture closes it too.
+function showReceiptViewer(url, title) {
+  document.querySelectorAll(".rcpt-viewer").forEach((n) => n.remove());
+  const prevOverflow = document.body.style.overflow; let done = false, zoomed = false;
+  const cleanup = () => { if (done) return; done = true; window.removeEventListener("popstate", cleanup); document.removeEventListener("keydown", onKey); ov.remove(); document.body.style.overflow = prevOverflow; };
+  const back = () => { if (history.state && history.state.rcptViewer) history.back(); else cleanup(); };
+  const onKey = (e) => { if (e.key === "Escape") back(); };
+  const img = el("img", { src: url, alt: title || "Receipt", style: "max-width:100%;height:auto;display:block;margin:0 auto;cursor:zoom-in" });
+  const msg = el("div", { class: "muted", style: "padding:30px 16px;text-align:center", text: "Loading..." });
+  const scroller = el("div", { style: "flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:10px;text-align:center" }, [msg]);
+  img.onload = () => { msg.remove(); };
+  img.onerror = () => { img.remove(); msg.style.color = "var(--red)"; msg.textContent = "The photo couldn't be loaded. Go back and try again."; };
+  img.onclick = () => { zoomed = !zoomed; img.style.maxWidth = zoomed ? "none" : "100%"; img.style.width = zoomed ? "240%" : "auto"; img.style.cursor = zoomed ? "zoom-out" : "zoom-in"; };
+  scroller.appendChild(img);
+  const ov = el("div", { class: "rcpt-viewer", "data-part": "receipt-viewer", style: "position:fixed;inset:0;z-index:10000;background:var(--bg);display:flex;flex-direction:column" }, [
+    el("div", { style: "display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--panel)" }, [
+      el("button", { class: "ghost", "data-act": "receipt-back", style: "min-height:44px;padding:8px 16px;font-size:15px;font-weight:600", text: "← Back", onclick: back }),
+      el("div", { style: "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600", text: title || "Receipt" }),
+      el("div", { class: "muted", style: "margin-left:auto;font-size:12px;white-space:nowrap", text: "Tap the photo to zoom" })]),
+    scroller]);
+  document.body.appendChild(ov); document.body.style.overflow = "hidden";
+  try { history.pushState({ rcptViewer: 1 }, ""); window.addEventListener("popstate", cleanup); } catch (e) { /* the Back button still works */ }
+  document.addEventListener("keydown", onKey);
 }
 
 // Add a sales rep ONCE and it is added to every shop. It sits under Revenue, behind the same passcode: everyone shares the one login here, and a rep's commission rates are pay.
