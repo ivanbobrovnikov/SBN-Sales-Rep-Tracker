@@ -660,9 +660,9 @@ function showReceiptViewer(url, title) {
   scroller.appendChild(img);
   const ov = el("div", { class: "rcpt-viewer", "data-part": "receipt-viewer", style: "position:fixed;inset:0;z-index:10000;background:var(--bg);display:flex;flex-direction:column" }, [
     el("div", { style: "display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid var(--border);background:var(--panel)" }, [
-      el("button", { class: "ghost", "data-act": "receipt-back", style: "min-height:44px;padding:8px 16px;font-size:15px;font-weight:600", text: "← Back", onclick: back }),
+      el("button", { class: "ghost", "data-act": "receipt-back", style: "min-height:44px;padding:8px 16px;font-size:15px;font-weight:600;white-space:nowrap;flex:none", text: "← Back", onclick: back }),
       el("div", { style: "min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600", text: title || "Receipt" }),
-      el("div", { class: "muted", style: "margin-left:auto;font-size:12px;white-space:nowrap", text: "Tap the photo to zoom" })]),
+      el("div", { class: "muted", style: "margin-left:auto;font-size:12px;white-space:nowrap", text: "Tap to zoom" })]),
     scroller]);
   document.body.appendChild(ov); document.body.style.overflow = "hidden";
   try { history.pushState({ rcptViewer: 1 }, ""); window.addEventListener("popstate", cleanup); } catch (e) { /* the Back button still works */ }
