@@ -1447,6 +1447,55 @@ app.post("/api/ghl-heal", requireOwner, async (req, res) => {
   res.json(r.data);
 });
 
+// ---------- Card check (Clover) ----------
+// Each shop compares Clover's card total for a day with its own card total (read only, numbers only) and answers here. This shows every shop for a chosen day, and sends the owner's phone
+// an alert when a day doesn't match: once in the evening for today, and once the next morning for yesterday (late card batches and refunds settle overnight). Each shop/day/phase is alerted once.
+const etDay = (ms) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
+const etHour = (ms) => Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", hour12: false }).format(new Date(ms))) % 24;
+const dayLabel = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+async function cloverFromShops(date) {
+  const db = loadDB();
+  return Promise.all(db.locations.map(async (loc) => {
+    const r = await askShop(loc, `/api/cross-location/clover-check?secret=${encodeURIComponent(loc.secret)}&date=${encodeURIComponent(date)}`, "GET", null, 60000);
+    if (r.needsUpdate || r.error || !r.ok || !r.data) return { id: loc.id, name: loc.name, state: "unreachable", error: shopProblem(loc, r) || "That shop didn't answer properly." };
+    const d = r.data;
+    if (!d.configured) return { id: loc.id, name: loc.name, state: "not-connected" };
+    if (d.error) return { id: loc.id, name: loc.name, state: "error", error: d.error };
+    return { id: loc.id, name: loc.name, state: d.matches ? "matches" : "differs", clover: d.clover, tracker: d.tracker, diff: d.diff };
+  }));
+}
+app.get("/api/clover-check", requireOwner, async (req, res) => {
+  res.set("Cache-Control", "no-store"); const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || "")) ? req.query.date : etDay(Date.now());
+  res.json({ date, shops: await cloverFromShops(date), checkedAt: new Date().toISOString() });
+});
+let cloverBusy = false;
+async function runCloverAlerts(force) {
+  if (cloverBusy) return { skipped: true }; cloverBusy = true; const out = { alerted: 0, checked: 0 };
+  try {
+    const now = Date.now(), h = etHour(now), jobs = [];
+    if (force || h >= 21) jobs.push({ date: etDay(now), phase: "eve" });                  // tonight, once the shop is closed
+    if (force || (h >= 8 && h < 21)) jobs.push({ date: etDay(now - 86400000), phase: "am" });      // yesterday, once the card batch has settled
+    for (const j of jobs) {
+      const db0 = loadDB(), done = db0.cloverAlerted || {};
+      if (!force && db0.locations.every((l) => done[`${l.id}:${j.date}:${j.phase}`])) continue;
+      const shops = await cloverFromShops(j.date); out.checked += shops.length;
+      for (const s of shops) {
+        const key = `${s.id}:${j.date}:${j.phase}`; if ((loadDB().cloverAlerted || {})[key] && !force) continue;
+        let title = "", body = "";
+        if (s.state === "differs") { title = `${s.name}: card total off by ${dollars(Math.abs(s.diff))}`; body = `${dayLabel(j.date)}: Clover ${dollars(s.clover.net)} vs tracker ${dollars(s.tracker.cardTotal)} (Clover is ${dollars(Math.abs(s.diff))} ${s.diff > 0 ? "more" : "less"}).`; }
+        else if (s.state === "error") { title = `${s.name}: Clover check couldn't run`; body = s.error; }
+        else { if (s.state === "matches" || s.state === "not-connected") { const d = loadDB(); (d.cloverAlerted = d.cloverAlerted || {})[key] = new Date().toISOString(); saveDB(d); } continue; }
+        const r = await sendPush(title, body, "/", "clover-" + key);
+        if (r.sent > 0 || !pushState().subs.length) { const d = loadDB(); (d.cloverAlerted = d.cloverAlerted || {})[key] = new Date().toISOString(); saveDB(d); if (r.sent > 0) out.alerted++; }
+      }
+    }
+    const d = loadDB(), al = d.cloverAlerted || {}; Object.keys(al).forEach((k) => { if (Date.parse(al[k]) < Date.now() - 30 * 86400000) delete al[k]; }); d.cloverAlerted = al; saveDB(d);
+  } catch (e) { console.error("Clover alerts failed:", e.message); out.error = e.message; }
+  cloverBusy = false; return out;
+}
+app.post("/api/clover-alerts/run", requireOwner, async (req, res) => res.json(await runCloverAlerts(true)));
+setTimeout(() => { runCloverAlerts().catch(() => {}); setInterval(() => runCloverAlerts().catch(() => {}), Number(process.env.CLOVER_ALERT_EVERY_MS) || 20 * 60 * 1000); }, Number(process.env.CLOVER_ALERT_FIRST_MS) || 3 * 60 * 1000);
+
 // ---------- Money alerts: every minute or two, look at each shop's cash feed and push the owner's phone for anything that needs a look ----------
 // Flagged entries, an expense at or over the owner's threshold, and bank deposits. Nothing is asked of the shops beyond what the Money feed already reads, so no shop changes.
 // The first run only notes what already exists (no flood of old entries); each entry is alerted once, and one the owner already marked reviewed is skipped.

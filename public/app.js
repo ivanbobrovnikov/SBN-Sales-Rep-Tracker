@@ -1210,6 +1210,30 @@ async function renderSettings(content) {
   renderOwnerArea(content);                       // the last thing on the page, closed and locked: money feed, spend by manager, revenue and adding reps, all behind one passcode
 }
 
+// Does each shop's card total match Clover's? Pick a day; each shop answers with Clover's total next to its own. Numbers only. The owner's phone also gets an alert when a day doesn't match.
+function renderCloverCheck(content) {
+  const today = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }), box = el("div", { class: "card", "data-part": "clover-card" }), out = el("div", { "data-part": "clover-out", style: "margin-top:10px" });
+  const dateIn = el("input", { type: "date", value: today, max: today, "data-field": "clover-date", style: "min-height:40px;font-size:15px" });
+  const go = el("button", { class: "primary", "data-act": "clover-check", text: "Check", onclick: run, style: "min-height:40px" }), usd = (n) => "$" + (Math.round((n || 0) * 100) / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  box.appendChild(el("div", { style: "font-weight:600;margin-bottom:4px", text: "Does the card money match Clover?" }));
+  box.appendChild(el("div", { class: "muted", style: "font-size:13px;margin-bottom:10px", text: "Each shop compares the card total in its tracker with Clover's total for the day. You also get a phone alert when a day is off: tonight's totals in the evening, and yesterday's again the next morning." }));
+  box.appendChild(el("div", { style: "display:flex;gap:8px;align-items:center;flex-wrap:wrap" }, [dateIn, go])); box.appendChild(out); content.appendChild(box);
+  async function run() {
+    go.disabled = true; go.textContent = "Asking the shops..."; out.innerHTML = "";
+    let r; try { r = await api("/api/clover-check?date=" + encodeURIComponent(dateIn.value || today)); } catch (e) { out.appendChild(el("div", { style: "color:var(--red);font-size:13px", text: e.message })); go.disabled = false; go.textContent = "Check"; return; }
+    go.disabled = false; go.textContent = "Check";
+    r.shops.forEach((s) => {
+      const color = s.state === "matches" ? "var(--green)" : s.state === "differs" ? "var(--red)" : "var(--warn)";
+      const head = s.state === "matches" ? "\u2713 Matches" : s.state === "differs" ? `Off by ${usd(Math.abs(s.diff))}` : s.state === "not-connected" ? "Clover not connected yet" : s.state === "error" ? "Clover problem" : "Can't reach the shop";
+      const row = el("div", { "data-part": "clover-shop", "data-state": s.state, style: "padding:10px 0;border-top:1px solid var(--line)" }, [el("div", { style: "display:flex;gap:8px;align-items:baseline;flex-wrap:wrap" }, [el("b", { text: s.name }), el("span", { style: `font-size:13px;color:${color}`, text: head })])]);
+      if (s.clover) row.appendChild(el("div", { class: "muted", style: "font-size:12.5px;margin-top:4px", text: `Clover ${usd(s.clover.net)} \u00B7 tracker ${usd(s.tracker.cardTotal)} (${s.tracker.jobs} card job${s.tracker.jobs === 1 ? "" : "s"}, ${s.clover.cardCount} Clover payment${s.clover.cardCount === 1 ? "" : "s"})` }));
+      if (s.error) row.appendChild(el("div", { class: "muted", style: "font-size:12.5px;margin-top:4px", text: s.error }));
+      if (s.state === "not-connected") row.appendChild(el("div", { class: "muted", style: "font-size:12px;margin-top:4px", text: `Open ${s.name}'s tracker \u2192 More \u2192 Cash & Expenses \u2192 Connect.` }));
+      out.appendChild(row);
+    });
+  }
+}
+
 // Is every shop lined up with GHL? One card for all of them. Each shop compares its own jobs with GHL (read-only); a shop that isn't connected to GHL's API can't be checked, and says so.
 function renderGhlAlignment(content) {
   const box = el("div", { class: "card", "data-part": "align-card" }), out = el("div", { "data-part": "align-out", style: "margin-top:10px" });
@@ -1270,6 +1294,7 @@ async function renderPriceHealth(content) {
 let cleanupTab = "Online bookings";
 async function renderCleanup(content) {
   renderGhlAlignment(content);
+  renderCloverCheck(content);
   renderPriceHealth(content);
   const body = el("div");
   // Suspected reschedules (a booking whose customer already has an earlier unfinished one for the same car) and the
